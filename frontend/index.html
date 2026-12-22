@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PulseDesk — Live Auto-Marked NSE/BSE Stock Analyzer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+    rel="stylesheet"
+  />
+  <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- TOP NAVIGATION BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="3 17 9 11 13 15 21 7"></polyline>
+          <polyline points="15 7 21 7 21 13"></polyline>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">PulseDesk <span class="brand-badge">NSE / BSE</span></div>
+        <div class="brand-sub">Auto-Marked Stock Analyzer</div>
+      </div>
+    </div>
+
+    <div class="search-wrap">
+      <div class="search-box">
+        <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="11" cy="11" r="7"></circle>
+          <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+        </svg>
+        <input
+          id="searchInput"
+          type="text"
+          placeholder="Search stock (e.g. RELIANCE, TCS, HDFCBANK, HAL, INFY)..."
+          autocomplete="off"
+        />
+        <select id="exchangeSelect" title="Default exchange for typed symbol">
+          <option value="NS">NSE</option>
+          <option value="BO">BSE</option>
+          <option value="US">US</option>
+        </select>
+        <button id="searchBtn" class="btn-primary">Analyze</button>
+      </div>
+      <div id="searchDropdown" class="search-dropdown hidden"></div>
+    </div>
+
+    <div class="topbar-actions">
+      <button id="refreshBtn" class="btn-ghost" title="Refresh live data">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"></path>
+          <polyline points="21 3 21 8 16 8"></polyline>
+        </svg>
+        Refresh
+      </button>
+      <div class="live-pill" title="Yahoo Finance market data (free feed, may be slightly delayed)">
+        <span class="pulse-dot"></span>
+        Live Feed
+      </div>
+    </div>
+  </header>
+
+  <!-- QUICK PICK CHIPS -->
+  <div class="quickbar">
+    <span class="quick-label">Quick Picks:</span>
+    <div id="quickChips" class="quick-chips"></div>
+    <span class="quick-note" id="updatedAtText">—</span>
+  </div>
+
+  <!-- MAIN 3-COLUMN WORKSPACE -->
+  <main class="workspace">
+    <!-- LEFT SIDEBAR: SCREENER & WATCHLIST -->
+    <aside class="sidebar card">
+      <div class="sidebar-tabs">
+        <button class="stab active" data-tab="screener">Screener</button>
+        <button class="stab" data-tab="watchlist">Watchlist <span id="watchCount" class="count-pill">0</span></button>
+      </div>
+
+      <div id="screenerControls" class="filter-row">
+        <button class="fpill active" data-filter="all">All</button>
+        <button class="fpill" data-filter="buy">Buy</button>
+        <button class="fpill" data-filter="watch">Watch</button>
+        <button class="fpill" data-filter="avoid">Avoid</button>
+        <button id="rescanBtn" class="fpill-icon" title="Rescan top NSE stocks">↻</button>
+      </div>
+
+      <div id="screenerList" class="stock-list">
+        <div class="list-loading">Scanning top NSE stocks…</div>
+      </div>
+
+      <div id="watchlistPanel" class="stock-list hidden"></div>
+    </aside>
+
+    <!-- CENTER STAGE: QUOTE + AUTO-MARKED CHART + TRADE PLAN -->
+    <section class="center-col">
+      <!-- STOCK SUMMARY HEADER -->
+      <div class="summary-card card">
+        <div class="summary-left">
+          <div class="sym-row">
+            <h1 id="stockTitle">Reliance Industries</h1>
+            <span id="symBadge" class="sym-badge">RELIANCE.NS</span>
+            <span id="exchBadge" class="exch-badge">NSE</span>
+            <button id="watchToggleBtn" class="star-btn" title="Add/remove from Watchlist">☆</button>
+          </div>
+          <div id="sectorText" class="sector-text">Energy &amp; Telecom</div>
+          <div class="price-row">
+            <span id="livePrice" class="price-big">₹—</span>
+            <span id="priceChange" class="change-pill neutral">—</span>
+            <span class="hl-mini">Day H: <strong id="dayHigh">—</strong> · L: <strong id="dayLow">—</strong></span>
+          </div>
+        </div>
+
+        <div class="summary-right">
+          <div class="score-dial-wrap">
+            <svg class="score-ring" viewBox="0 0 100 100">
+              <circle class="ring-bg" cx="50" cy="50" r="42"></circle>
+              <circle id="scoreRingFill" class="ring-fill" cx="50" cy="50" r="42"></circle>
+            </svg>
+            <div class="score-dial-text">
+              <div id="scoreTotal" class="score-num">—</div>
+              <div class="score-of">/ 100</div>
+            </div>
+          </div>
+          <div class="verdict-block">
+            <div class="verdict-caption">AUTO VERDICT</div>
+            <div id="verdictPill" class="verdict-pill neutral">ANALYZING…</div>
+            <div class="mini-split">Tech <strong id="techMini">—</strong> · Fund <strong id="fundMini">—</strong></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- INTERACTIVE AUTO-MARKED CHART CARD -->
+      <div class="chart-card card">
+        <div class="chart-toolbar">
+          <div class="tf-group" id="tfGroup">
+            <button class="tf-btn" data-period="5d">5D</button>
+            <button class="tf-btn" data-period="1mo">1M</button>
+            <button class="tf-btn" data-period="3mo">3M</button>
+            <button class="tf-btn" data-period="6mo">6M</button>
+            <button class="tf-btn active" data-period="1y">1Y</button>
+            <button class="tf-btn" data-period="2y">2Y</button>
+            <button class="tf-btn" data-period="5y">5Y</button>
+          </div>
+
+          <div class="overlay-group" id="overlayGroup">
+            <button class="ov-btn active" data-ov="markers">Pointers ▲▼</button>
+            <button class="ov-btn active" data-ov="sr">S/R Lines</button>
+            <button class="ov-btn active" data-ov="plan">SL / Target</button>
+            <button class="ov-btn active" data-ov="ema20">EMA 20</button>
+            <button class="ov-btn active" data-ov="sma50">SMA 50</button>
+            <button class="ov-btn active" data-ov="sma200">SMA 200</button>
+            <button class="ov-btn" data-ov="bb">Bollinger</button>
+            <button class="ov-btn active" data-ov="volume">Volume</button>
+            <button class="ov-btn active" data-ov="rsi">RSI</button>
+            <button class="ov-btn" data-ov="macd">MACD</button>
+          </div>
+        </div>
+
+        <div class="chart-stage">
+          <div id="ohlcLegend" class="ohlc-legend">Hover chart for candle values &amp; indicators…</div>
+          <div id="mainChart" class="chart-main"></div>
+          <div id="chartLoading" class="chart-loading hidden">
+            <div class="spinner"></div>
+            <span>Fetching live NSE/BSE data &amp; marking chart pointers…</span>
+          </div>
+          <div id="chartError" class="chart-error hidden"></div>
+        </div>
+
+        <div id="rsiWrap" class="subchart-wrap">
+          <div class="subchart-label">RSI (14) <span id="rsiNow" class="mono">—</span> <span class="sub-hint">70 Overbought · 30 Oversold</span></div>
+          <div id="rsiChart" class="chart-sub"></div>
+        </div>
+
+        <div id="macdWrap" class="subchart-wrap hidden">
+          <div class="subchart-label">MACD (12, 26, 9) <span id="macdNow" class="mono">—</span></div>
+          <div id="macdChart" class="chart-sub"></div>
+        </div>
+
+        <div class="pointer-legend">
+          <span><i class="dot buy"></i>▲ Buy Zone / Support Bounce</span>
+          <span><i class="dot sell"></i>▼ Sell / Overbought Peak</span>
+          <span><i class="dot breakout"></i>● Volume Breakout</span>
+          <span><i class="dot gold"></i>▲ Golden / Death Cross</span>
+          <span><i class="line sup"></i>Support</span>
+          <span><i class="line res"></i>Resistance</span>
+          <span><i class="line sl"></i>Stop-Loss</span>
+          <span><i class="line tgt"></i>Target 1 / 2</span>
+        </div>
+      </div>
+
+      <!-- AUTO TRADE SETUP & RISK CALCULATOR -->
+      <div class="plan-card card">
+        <div class="card-head">
+          <h2>Auto-Marked Trade Plan &amp; Position Calculator</h2>
+          <span class="rr-badge">R:R <strong id="rrRatio">—</strong> · ATR <strong id="atrVal">—</strong></span>
+        </div>
+
+        <div class="plan-grid">
+          <div class="plan-box entry">
+            <span class="plan-label">Entry Zone</span>
+            <strong id="planEntry" class="plan-val">—</strong>
+            <span class="plan-sub">Near support / CMP</span>
+          </div>
+          <div class="plan-box sl">
+            <span class="plan-label">Suggested Stop-Loss</span>
+            <strong id="planSL" class="plan-val">—</strong>
+            <span id="planSLPct" class="plan-sub">—</span>
+          </div>
+          <div class="plan-box tgt">
+            <span class="plan-label">Target 1</span>
+            <strong id="planT1" class="plan-val">—</strong>
+            <span id="planT1Pct" class="plan-sub">—</span>
+          </div>
+          <div class="plan-box tgt2">
+            <span class="plan-label">Target 2</span>
+            <strong id="planT2" class="plan-val">—</strong>
+            <span id="planT2Pct" class="plan-sub">—</span>
+          </div>
+        </div>
+
+        <div class="calc-row">
+          <label for="capitalInput">If I invest (₹):</label>
+          <input id="capitalInput" type="number" min="500" step="1000" value="25000" />
+          <div class="calc-out">
+            <span>Qty: <strong id="calcQty">—</strong></span>
+            <span class="txt-sell">Risk at SL: <strong id="calcLoss">—</strong></span>
+            <span class="txt-buy">Gain at T1: <strong id="calcGain1">—</strong></span>
+            <span class="txt-buy">Gain at T2: <strong id="calcGain2">—</strong></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- RIGHT INSPECTOR: REASONS, SIGNALS TIMELINE, FUNDAMENTALS -->
+    <aside class="inspector">
+      <div class="card insp-card">
+        <h2>Score Breakdown</h2>
+        <div class="bar-item">
+          <div class="bar-top"><span>Technical Timing</span><strong id="techScoreText">— / 50</strong></div>
+          <div class="bar-track"><div id="techBar" class="bar-fill tech"></div></div>
+        </div>
+        <div class="bar-item">
+          <div class="bar-top"><span>Fundamental Strength</span><strong id="fundScoreText">— / 50</strong></div>
+          <div class="bar-track"><div id="fundBar" class="bar-fill fund"></div></div>
+        </div>
+      </div>
+
+      <div class="card insp-card">
+        <h2>Why This Score?</h2>
+        <div id="reasonsList" class="reasons-list"></div>
+      </div>
+
+      <div class="card insp-card">
+        <h2>Recent Marked Signals</h2>
+        <div id="signalsList" class="signals-list"></div>
+      </div>
+
+      <div class="card insp-card">
+        <h2>Fundamentals &amp; 52W Range</h2>
+        <div class="range52-wrap">
+          <div class="range52-labels">
+            <span>52W L: <strong id="w52Low">—</strong></span>
+            <span>52W H: <strong id="w52High">—</strong></span>
+          </div>
+          <div class="range52-track">
+            <div id="w52Pin" class="range52-pin"></div>
+          </div>
+        </div>
+        <div id="fundGrid" class="fund-grid"></div>
+      </div>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    <strong>Disclaimer:</strong> PulseDesk is an educational &amp; research tool — not SEBI-registered financial advice. Market data is fetched from Yahoo Finance (may be slightly delayed). Always manage risk before trading.
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
