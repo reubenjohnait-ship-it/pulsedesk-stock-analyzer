@@ -312,14 +312,15 @@
     const vp = $("verdictPill");
     vp.textContent = d.score.verdict.label;
     vp.className = `verdict-pill ${tier}`;
+    const hasFund = d.score.fundamentalsAvailable !== false;
     $("techMini").textContent = `${d.score.technical}/50`;
-    $("fundMini").textContent = `${d.score.fundamental}/50`;
+    $("fundMini").textContent = hasFund ? `${d.score.fundamental}/50` : "N/A";
 
     // Score bars
     $("techScoreText").textContent = `${d.score.technical} / 50`;
-    $("fundScoreText").textContent = `${d.score.fundamental} / 50`;
+    $("fundScoreText").textContent = hasFund ? `${d.score.fundamental} / 50` : "Limited (Cloud)";
     $("techBar").style.width = `${(d.score.technical / 50) * 100}%`;
-    $("fundBar").style.width = `${(d.score.fundamental / 50) * 100}%`;
+    $("fundBar").style.width = hasFund ? `${(d.score.fundamental / 50) * 100}%` : "0%";
 
     // Chart Series
     const s = d.series;

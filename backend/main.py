@@ -5,7 +5,7 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from backend.analyzer import analyze_stock, run_screener, search_symbols
@@ -66,3 +66,13 @@ def serve_index():
     if not index_path.exists():
         raise HTTPException(status_code=404, detail="Frontend not found")
     return FileResponse(str(index_path))
+
+
+@app.head("/")
+def head_index():
+    return Response(status_code=200)
+
+
+@app.get("/favicon.ico")
+def favicon():
+    return Response(status_code=204)

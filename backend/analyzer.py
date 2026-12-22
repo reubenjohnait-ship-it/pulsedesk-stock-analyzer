@@ -1,15 +1,18 @@
 from __future__ import annotations
 
+import logging
 import math
 import time
 import threading
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
 import requests
 import yfinance as yf
+
+# Avoid flooding cloud logs with Yahoo Finance's internal 401 crumb retry messages
+logging.getLogger("yfinance").setLevel(logging.CRITICAL)
 
 # Curated popular NSE stocks (Groww favorites / Nifty 50 & Next 50)
 POPULAR_STOCKS: List[Dict[str, str]] = [
@@ -75,10 +78,14 @@ VALID_PERIOD_INTERVAL: Dict[str, Tuple[str, str]] = {
 
 _cache_lock = threading.Lock()
 _analysis_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_info_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_info_blocked_until: float = 0.0
 _screener_cache: Tuple[float, List[Dict[str, Any]]] = (0.0, [])
 
-ANALYSIS_TTL_SEC = 180  # 3 minutes
-SCREENER_TTL_SEC = 300  # 5 minutes
+ANALYSIS_TTL_SEC = 180   # 3 minutes
+INFO_TTL_SEC = 1800      # 30 minutes
+INFO_COOLDOWN_SEC = 600  # 10 minutes cooldown if Yahoo blocks cloud IP (401 Crumb)
+SCREENER_TTL_SEC = 300   # 5 minutes
 
 
 def _safe_float(val: Any, default: Optional[float] = None) -> Optional[float]:
@@ -193,7 +200,41 @@ def _calculate_verdict(score: float) -> Dict[str, str]:
     return {"label": "CAUTION / AVOID", "tier": "avoid", "short": "Avoid"}
 
 
-def _fetch_history_and_info(symbol: str, period: str, interval: str):
+def _safe_fetch_info(ticker: yf.Ticker, symbol: str) -> Dict[str, Any]:
+    """Fetch company fundamentals with caching & cloud-IP 401 circuit breaker."""
+    global _info_blocked_until
+    now = time.time()
+    with _cache_lock:
+        cached = _info_cache.get(symbol)
+        if cached and (now - cached[0]) < INFO_TTL_SEC:
+            return cached[1]
+        if now < _info_blocked_until:
+            return {}
+
+    info: Dict[str, Any] = {}
+    try:
+        raw = ticker.info
+        if isinstance(raw, dict) and raw:
+            # Verify we actually got real fields (Yahoo returns stub/empty on 401)
+            has_real = any(
+                raw.get(k) is not None
+                for k in ("shortName", "longName", "trailingPE", "marketCap", "returnOnEquity", "sector")
+            )
+            if has_real:
+                info = raw
+    except Exception:
+        info = {}
+
+    with _cache_lock:
+        if info:
+            _info_cache[symbol] = (now, info)
+        else:
+            # Temporarily pause info retries to prevent 401 spam on cloud hosts (e.g. Render)
+            _info_blocked_until = now + INFO_COOLDOWN_SEC
+    return info
+
+
+def _fetch_history_and_info(symbol: str, period: str, interval: str, fetch_info: bool = True):
     ticker = yf.Ticker(symbol)
     hist = ticker.history(period=period, interval=interval, auto_adjust=False)
     if hist is None or hist.empty:
@@ -211,11 +252,7 @@ def _fetch_history_and_info(symbol: str, period: str, interval: str):
     else:
         context_hist = hist
 
-    try:
-        info = ticker.info or {}
-    except Exception:
-        info = {}
-
+    info = _safe_fetch_info(ticker, symbol) if fetch_info else {}
     return (hist, context_hist), info
 
 
@@ -597,12 +634,29 @@ def _score_stock(
     else:
         fund += 0.5
 
+    # Detect whether Yahoo returned real fundamentals or blocked quoteSummary on cloud IP
+    has_fundamentals = any(
+        _safe_float(info.get(k)) is not None
+        for k in ("trailingPE", "forwardPE", "returnOnEquity", "debtToEquity", "revenueGrowth", "profitMargins")
+    )
+
     tech_int = int(round(max(0, min(50, tech))))
-    fund_int = int(round(max(0, min(50, fund))))
-    total = tech_int + fund_int
+    if has_fundamentals:
+        fund_int = int(round(max(0, min(50, fund))))
+        total = tech_int + fund_int
+    else:
+        # Cloud host fallback: normalize honestly from technicals so score isn't distorted
+        fund_int = 0
+        total = int(round(max(0, min(100, tech_int * 2))))
+        reasons.append({
+            "cat": "fund",
+            "tone": "neutral",
+            "title": "Fundamentals Limited on Cloud IP",
+            "detail": "Yahoo Finance blocks fundamentals from shared cloud servers. Score is scaled from live technical indicators & price action.",
+        })
 
     # Order: bullish first (limit clutter), then neutral, then bearish
-    return total, tech_int, fund_int, reasons
+    return total, tech_int, fund_int, reasons, has_fundamentals
 
 
 def analyze_stock(raw_symbol: str, period: str = "1y", exchange: str = "NS", force: bool = False) -> Dict[str, Any]:
@@ -675,7 +729,7 @@ def analyze_stock(raw_symbol: str, period: str = "1y", exchange: str = "NS", for
     entry_high = round(current_price * 1.005, 2)
 
     markers, signals_timeline = _generate_markers(chart_df, is_intraday)
-    total_score, tech_score, fund_score, reasons = _score_stock(context_df, info, supports, resistances)
+    total_score, tech_score, fund_score, reasons, has_fundamentals = _score_stock(context_df, info, supports, resistances)
     verdict = _calculate_verdict(total_score)
 
     # Build lightweight-charts compatible series arrays
@@ -770,6 +824,7 @@ def analyze_stock(raw_symbol: str, period: str = "1y", exchange: str = "NS", for
             "total": total_score,
             "technical": tech_score,
             "fundamental": fund_score,
+            "fundamentalsAvailable": has_fundamentals,
             "verdict": verdict,
         },
         "tradePlan": {
@@ -835,46 +890,87 @@ def analyze_stock(raw_symbol: str, period: str = "1y", exchange: str = "NS", for
     return result
 
 
-def _scan_one(symbol: str) -> Optional[Dict[str, Any]]:
-    try:
-        data = analyze_stock(symbol, period="1y", exchange="NS")
-        return {
-            "symbol": data["symbol"],
-            "displaySymbol": data["displaySymbol"],
-            "name": data["name"],
-            "sector": data["sector"],
-            "price": data["quote"]["price"],
-            "changePct": data["quote"]["changePct"],
-            "currencySymbol": data["currencySymbol"],
-            "rsi": data["technicals"]["rsi"],
-            "score": data["score"]["total"],
-            "techScore": data["score"]["technical"],
-            "fundScore": data["score"]["fundamental"],
-            "verdict": data["score"]["verdict"],
-            "signalCount": len(data["markers"]),
-        }
-    except Exception:
-        return None
-
-
 def run_screener(force: bool = False) -> List[Dict[str, Any]]:
+    """Fast batch screener using a single yf.download call (avoids 401 crumb spam on cloud hosts)."""
     global _screener_cache
     now = time.time()
     with _cache_lock:
         if not force and _screener_cache[1] and (now - _screener_cache[0]) < SCREENER_TTL_SEC:
             return _screener_cache[1]
 
+    meta_map = {s["symbol"]: s for s in POPULAR_STOCKS}
     rows: List[Dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=6) as pool:
-        futures = {pool.submit(_scan_one, sym): sym for sym in SCREENER_SYMBOLS}
-        for fut in as_completed(futures):
-            row = fut.result()
-            if row:
-                rows.append(row)
+
+    try:
+        batch = yf.download(
+            SCREENER_SYMBOLS,
+            period="1y",
+            interval="1d",
+            group_by="ticker",
+            auto_adjust=False,
+            progress=False,
+            threads=True,
+        )
+    except Exception:
+        batch = None
+
+    if batch is not None and not batch.empty:
+        multi = isinstance(batch.columns, pd.MultiIndex)
+        for sym in SCREENER_SYMBOLS:
+            try:
+                if multi:
+                    if sym not in batch.columns.get_level_values(0):
+                        continue
+                    raw_df = batch[sym].dropna(subset=["Open", "High", "Low", "Close"]).copy()
+                else:
+                    raw_df = batch.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+
+                if len(raw_df) < 30:
+                    continue
+
+                df = _enrich_indicators(raw_df)
+                last = df.iloc[-1]
+                prev = df.iloc[-2] if len(df) >= 2 else last
+                price = float(last["Close"])
+                prev_close = float(prev["Close"])
+                change_pct = ((price - prev_close) / prev_close * 100) if prev_close else 0.0
+
+                sw_l, sw_h = _detect_swing_points(df, window=6)
+                low_p = [float(df["Low"].iloc[i]) for i in sw_l[-20:]]
+                high_p = [float(df["High"].iloc[i]) for i in sw_h[-20:]]
+                supports, _ = _cluster_levels(low_p, price, tolerance=0.022)
+                _, resistances = _cluster_levels(high_p, price, tolerance=0.022)
+
+                with _cache_lock:
+                    cached_info = _info_cache.get(sym)
+                    info = cached_info[1] if (cached_info and (now - cached_info[0]) < INFO_TTL_SEC) else {}
+
+                total, tech_s, fund_s, _, has_f = _score_stock(df, info, supports, resistances)
+                verdict = _calculate_verdict(total)
+                meta = meta_map.get(sym, {"name": sym, "sector": "NSE"})
+
+                rows.append({
+                    "symbol": sym,
+                    "displaySymbol": sym.replace(".NS", "").replace(".BO", ""),
+                    "name": info.get("shortName") or meta["name"],
+                    "sector": info.get("sector") or meta["sector"],
+                    "price": round(price, 2),
+                    "changePct": round(change_pct, 2),
+                    "currencySymbol": "₹",
+                    "rsi": round(float(last["RSI"]), 2),
+                    "score": total,
+                    "techScore": tech_s,
+                    "fundScore": fund_s if has_f else None,
+                    "verdict": verdict,
+                    "signalCount": 0,
+                })
+            except Exception:
+                continue
 
     rows.sort(key=lambda r: (r["score"], r["changePct"]), reverse=True)
     with _cache_lock:
-        _screener_cache = (now, rows)
+        if rows:
+            _screener_cache = (now, rows)
     return rows
 
 
